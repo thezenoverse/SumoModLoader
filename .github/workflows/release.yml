@@ -1,0 +1,46 @@
+# Builds the loader and publishes a GitHub release when a version tag (v1.2.3) is pushed.
+# Rutai Mod Manager reads Loaders.ini and downloads SumoModLoader.dll from the latest release.
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-i686 binutils-mingw-w64-i686
+
+      - name: Build
+        run: make
+
+      - name: Check the version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ini=$(sed -n 's/^LoaderVersion=//p' Loaders.ini | tr -d '\r')
+          [ "$tag" = "$ini" ] || { echo "Loaders.ini says $ini, tag is $tag"; exit 1; }
+          grep -q "SML_VERSION_STRING L\"$tag\"" src/loader.h || { echo "src/loader.h version differs from $tag"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SumoModLoader
+          path: |
+            build/SumoModLoader.dll
+            Loaders.ini
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/SumoModLoader.dll
+            Loaders.ini
