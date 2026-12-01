@@ -15,7 +15,7 @@
 #include <wctype.h>
 #include <stdarg.h>
 
-#define SML_VERSION_STRING L"1.1.0"
+#define SML_VERSION_STRING L"1.2.0"
 
 // Folder inside each mod (and include directory) that mirrors the game's own Data folder.
 #define SML_DATA_FOLDER L"Data"
@@ -71,6 +71,8 @@ void HooksInstall(void);
 void HooksPatchAllModules(void);
 
 // ----- Mods -----
+void ModsEnsureLoaded(void);   // loads mod DLLs (once) and runs their Init/PostInit
+
 // Passed to a mod DLL's optional `void Init(SumoModInfo* info)` / `void PostInit(SumoModInfo* info)`
 // exports (cdecl). Fields may be added at the end in future versions; check Version/Size.
 typedef struct SumoModInfo

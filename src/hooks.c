@@ -184,6 +184,38 @@ static HMODULE WINAPI Hook_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags
 }
 
 // ---------------------------------------------------------------------------------------------
+// Direct3DCreate9: mod DLLs are loaded before the game creates its Direct3D device, so a mod can
+// replace device creation (e.g. a Direct3D 11 renderer) by patching the executable's import.
+
+typedef void* (WINAPI* Direct3DCreate9_t)(UINT);
+static Direct3DCreate9_t Real_Direct3DCreate9 = NULL;
+static void** s_exeD3DSlot = NULL;
+static volatile LONG s_d3dChaining = 0;
+
+static void* WINAPI Hook_Direct3DCreate9(UINT sdk)
+{
+    ModsEnsureLoaded();
+    // A mod that patched the import chains back to us: run its hook once, then the real one.
+    void* current = s_exeD3DSlot ? *s_exeD3DSlot : NULL;
+    if (current && current != (void*)Hook_Direct3DCreate9 && InterlockedCompareExchange(&s_d3dChaining, 1, 0) == 0)
+    {
+        void* result = ((Direct3DCreate9_t)current)(sdk);
+        InterlockedExchange(&s_d3dChaining, 0);
+        return result;
+    }
+    return Real_Direct3DCreate9 ? Real_Direct3DCreate9(sdk) : NULL;
+}
+
+static void ResolveD3D9(void)
+{
+    if (Real_Direct3DCreate9)
+        return;
+    HMODULE d3d9 = GetModuleHandleW(L"d3d9.dll");
+    if (d3d9)
+        Real_Direct3DCreate9 = (Direct3DCreate9_t)(void*)GetProcAddress(d3d9, "Direct3DCreate9");
+}
+
+// ---------------------------------------------------------------------------------------------
 // IAT patching
 
 typedef struct HookDef
@@ -253,6 +285,7 @@ static int PatchModule(HMODULE module)
         return 0;
 
     int patched = 0;
+    int isExe = module == GetModuleHandleW(NULL);
     for (IMAGE_IMPORT_DESCRIPTOR* imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imp->Name; imp++)
     {
         IMAGE_THUNK_DATA* iat = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
@@ -264,6 +297,16 @@ static int PatchModule(HMODULE module)
             const char* importName = NULL;
             if (names && !IMAGE_SNAP_BY_ORDINAL(names[n].u1.Ordinal))
                 importName = (const char*)((IMAGE_IMPORT_BY_NAME*)(base + names[n].u1.AddressOfData))->Name;
+
+            if (isExe && Real_Direct3DCreate9 && *slot == (void*)Real_Direct3DCreate9)
+            {
+                if (PatchSlot(slot, (void*)Hook_Direct3DCreate9))
+                {
+                    s_exeD3DSlot = slot;
+                    patched++;
+                }
+                continue;
+            }
 
             for (size_t h = 0; h < HOOK_COUNT; h++)
             {
@@ -334,6 +377,7 @@ void HooksPatchAllModules(void)
 {
     if (!s_installed)
         return;
+    ResolveD3D9();
 
     HMODULE exe = GetModuleHandleW(NULL);
     static EnumProcessModules_t enumModules = NULL;

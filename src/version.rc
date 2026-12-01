@@ -1,7 +1,7 @@
 #include <winver.h>
 
-#define SML_VER 1,1,0,0
-#define SML_VER_STR "1.1.0.0"
+#define SML_VER 1,2,0,0
+#define SML_VER_STR "1.2.0.0"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION SML_VER

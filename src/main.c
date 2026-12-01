@@ -5,8 +5,9 @@
 //   2. DllMain reads cpkredir.ini -> ModsDB.ini written by Rutai Mod Manager, indexes the files of
 //      every enabled mod and patches the game's file APIs so reads of game files are served from
 //      mods instead (highest-priority mod first).
-//   3. Mod DLLs listed in mod.ini (DLLFile=) are loaded on the first DirectInput8Create call, or
-//      shortly after start-up if the game has not called it yet.
+//   3. Mod DLLs listed in mod.ini (DLLFile=) are loaded on the first DirectInput8Create or
+//      Direct3DCreate9 call (so renderer mods can replace device creation), or shortly after
+//      start-up if the game has called neither yet.
 //   4. DirectInput8Create and the COM exports are forwarded to the system dinput8.dll.
 #include "loader.h"
 
@@ -25,6 +26,8 @@ typedef struct ModEntry
 static ModEntry* s_mods = NULL;
 static int s_modCount = 0;
 static volatile LONG s_modDllsLoaded = 0;
+static HANDLE s_modDllsDone = NULL;     // set once every mod's Init/PostInit has run
+static DWORD s_modDllsThread = 0;
 static HANDLE s_dinputCalled = NULL;
 
 // ---------------------------------------------------------------------------------------------
@@ -259,11 +262,26 @@ static void LoadConfig(void)
 
 typedef void (*ModCallback)(SumoModInfo*);
 
-static void LoadModDlls(void)
+static void LoadModDllsNow(void);
+
+// Loads the mod DLLs once. A caller on another thread while they are loading waits for them, so
+// nothing the game does next runs before every mod's Init.
+void ModsEnsureLoaded(void)
 {
     if (InterlockedExchange(&s_modDllsLoaded, 1))
+    {
+        if (s_modDllsDone && GetCurrentThreadId() != s_modDllsThread)
+            WaitForSingleObject(s_modDllsDone, 15000);
         return;
+    }
+    s_modDllsThread = GetCurrentThreadId();
+    LoadModDllsNow();
+    if (s_modDllsDone)
+        SetEvent(s_modDllsDone);
+}
 
+static void LoadModDllsNow(void)
+{
     if (!s_enabled)
         return;
 
@@ -363,7 +381,7 @@ static DWORD WINAPI FallbackLoaderThread(LPVOID param)
     // Give the game a chance to call DirectInput8Create first (its main thread is then past
     // early initialisation); otherwise load mod DLLs anyway.
     WaitForSingleObject(s_dinputCalled, 5000);
-    LoadModDlls();
+    ModsEnsureLoaded();
     return 0;
 }
 
@@ -401,7 +419,7 @@ HRESULT WINAPI Proxy_DirectInput8Create(HINSTANCE inst, DWORD version, REFIID ri
         GameFsInstall();
     if (s_dinputCalled)
         SetEvent(s_dinputCalled);
-    LoadModDlls();
+    ModsEnsureLoaded();
 
     DirectInput8Create_t real = (DirectInput8Create_t)RealExport("DirectInput8Create");
     return real ? real(inst, version, riid, out, outer) : E_FAIL;
@@ -479,6 +497,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
     }
 
     s_dinputCalled = CreateEventW(NULL, TRUE, FALSE, NULL);
+    s_modDllsDone = CreateEventW(NULL, TRUE, FALSE, NULL);
     HANDLE thread = CreateThread(NULL, 0, FallbackLoaderThread, NULL, 0, NULL);
     if (thread)
         CloseHandle(thread);
